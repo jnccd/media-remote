@@ -88,15 +88,27 @@ public sealed class LinuxYdotoolInputSimulator : IInputSimulator
         // down-then-up inside a single invocation (ydotool spaces them with its
         // 25ms --next-delay default), which also avoids leaving a button held
         // down if a second, separate call were ever to fail.
-        var buttonBits = button switch
-        {
-            MouseButton.Left => 0x0,
-            MouseButton.Right => 0x1,
-            MouseButton.Middle => 0x2,
-            _ => throw new ArgumentOutOfRangeException(nameof(button)),
-        };
-        await RunAsync("ydotool", new[] { "click", $"0x{0xC0 | buttonBits:X2}" });
+        await RunAsync("ydotool", new[] { "click", $"0x{0xC0 | ButtonBits(button):X2}" });
     }
+
+    /// <summary>
+    /// Presses the button and leaves it down - the 0x40 bit alone, with no 0x80 release in the
+    /// same invocation. <see cref="ReleaseMouseButtonAsync"/> sends the 0x80 half later, which is
+    /// what a remote hold (and so a drag) needs.
+    /// </summary>
+    public Task PressMouseButtonDownAsync(MouseButton button) =>
+        RunAsync("ydotool", new[] { "click", $"0x{0x40 | ButtonBits(button):X2}" });
+
+    public Task ReleaseMouseButtonAsync(MouseButton button) =>
+        RunAsync("ydotool", new[] { "click", $"0x{0x80 | ButtonBits(button):X2}" });
+
+    private static int ButtonBits(MouseButton button) => button switch
+    {
+        MouseButton.Left => 0x0,
+        MouseButton.Right => 0x1,
+        MouseButton.Middle => 0x2,
+        _ => throw new ArgumentOutOfRangeException(nameof(button)),
+    };
 
     public async Task ScrollAsync(int delta)
     {

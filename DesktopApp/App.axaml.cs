@@ -17,6 +17,12 @@ public partial class App : Application
     private MainWindow? _window;
     private ServerProcess? _server;
 
+    /// <summary>
+    /// Set once the app is on its way out. A server exit then is expected (we are stopping it),
+    /// so it must not be treated as a fault worth showing a window for.
+    /// </summary>
+    private bool _shuttingDown;
+
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
 
     public override void OnFrameworkInitializationCompleted()
@@ -27,7 +33,23 @@ public partial class App : Application
             _server = new ServerProcess();
 
             _server.LineReceived += OnServerLine;
-            _server.Exited += code => OnServerLine($"--- server exited with code {code} ---");
+            _server.Exited += code =>
+            {
+                OnServerLine($"--- server exited with code {code} ---");
+
+                // Report it in the tray tooltip, never by opening a window: this app is launched
+                // at login and must stay out of the way, so even a dead server has to be
+                // noticeable without anything appearing on screen. "Show window" in the tray
+                // menu still has the log for whoever goes looking.
+                if (!_shuttingDown)
+                    Dispatcher.UIThread.Post(() => ReportServerStopped(code));
+            };
+
+            // A second launch (MediaRemote.bat clicked again while this copy runs) asks the
+            // running instance to show its window, so the click visibly does something instead
+            // of silently starting a wrapper whose server could only die on the port clash.
+            if (Program.Instance is { } instance)
+                instance.ShowWindowRequested += () => Dispatcher.UIThread.Post(ShowWindow);
 
             // Deliberately NOT desktop.MainWindow: Avalonia's classic desktop
             // lifetime shows MainWindow as soon as it starts, so assigning it
@@ -38,6 +60,7 @@ public partial class App : Application
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             desktop.Exit += (_, _) =>
             {
+                _shuttingDown = true;
                 _server.Dispose();
                 foreach (var handler in _signalHandlers)
                     handler.Dispose();
@@ -84,6 +107,7 @@ public partial class App : Application
 
     private void StopServerAndExit()
     {
+        _shuttingDown = true;
         _server?.Dispose();
         // Shutdown() wants the UI thread, and during a logout the dispatcher may
         // already be gone. The server is stopped by now, so leaving outright is
@@ -108,7 +132,30 @@ public partial class App : Application
     internal static string WebUiUrl() =>
         $"http://localhost:{(int.TryParse(Environment.GetEnvironmentVariable("PORT"), out var p) ? p : DefaultPort)}";
 
-    private void OnShowClicked(object? sender, EventArgs e) => _window?.ShowFromTray();
+    private void OnShowClicked(object? sender, EventArgs e) => ShowWindow();
+
+    /// <summary>Brings the log window up, unless the app is already quitting.</summary>
+    private void ShowWindow()
+    {
+        if (_shuttingDown)
+            return;
+
+        _window?.ShowFromTray();
+    }
+
+    /// <summary>
+    /// Turns a stopped server into something visible in the tray - the tooltip - without putting
+    /// a window on screen. A start that fails (a port clash from a leftover server, say) is
+    /// otherwise indistinguishable from a healthy one.
+    /// </summary>
+    private void ReportServerStopped(int exitCode)
+    {
+        if (TrayIcon.GetIcons(this) is not { Count: > 0 } icons)
+            return;
+
+        icons[0].ToolTipText =
+            $"Media Remote - server stopped (code {exitCode}); use \"Show window\" for the log";
+    }
 
     private void OnOpenWebClicked(object? sender, EventArgs e)
     {

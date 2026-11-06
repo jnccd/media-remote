@@ -135,13 +135,7 @@ public sealed class WindowsInputSimulator : IInputSimulator
 
     public async Task ClickAsync(MouseButton button)
     {
-        var (down, up) = button switch
-        {
-            MouseButton.Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-            MouseButton.Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-            MouseButton.Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-            _ => throw new ArgumentOutOfRangeException(nameof(button)),
-        };
+        var (down, up) = FlagsFor(button);
 
         await Task.Run(() =>
         {
@@ -150,6 +144,31 @@ public sealed class WindowsInputSimulator : IInputSimulator
             SendMouseFlag(up);
         });
     }
+
+    /// <summary>
+    /// Presses the button down and leaves it down. The matching MOUSEEVENTF_*UP is sent later by
+    /// <see cref="ReleaseMouseButtonAsync"/>, which is what makes a remote hold (and so a drag)
+    /// possible.
+    /// </summary>
+    public async Task PressMouseButtonDownAsync(MouseButton button)
+    {
+        var (down, _) = FlagsFor(button);
+        await Task.Run(() => SendMouseFlag(down));
+    }
+
+    public async Task ReleaseMouseButtonAsync(MouseButton button)
+    {
+        var (_, up) = FlagsFor(button);
+        await Task.Run(() => SendMouseFlag(up));
+    }
+
+    private static (uint Down, uint Up) FlagsFor(MouseButton button) => button switch
+    {
+        MouseButton.Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        MouseButton.Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        MouseButton.Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        _ => throw new ArgumentOutOfRangeException(nameof(button)),
+    };
 
     public async Task ScrollAsync(int delta)
     {

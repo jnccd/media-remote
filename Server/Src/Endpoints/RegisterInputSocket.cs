@@ -59,13 +59,14 @@ public static class InputSocket
         string? Key = null,
         string? Button = null,
         string? Command = null,
+        bool? Held = null,
         double? Dx = null,
         double? Dy = null,
         double? Delta = null);
 
     public static void RegisterInputSocketEndpoint(this WebApplication app)
     {
-        app.MapGet("/inputws", async (HttpContext context, IInputSimulator simulator, RemoteCommandDispatcher commands, AuthFailureThrottle throttle, IConfiguration config) =>
+        app.MapGet("/inputws", async (HttpContext context, IInputSimulator simulator, RemoteCommandDispatcher commands, MouseHoldService mouse, AuthFailureThrottle throttle, IConfiguration config) =>
         {
             if (!context.WebSockets.IsWebSocketRequest)
             {
@@ -115,6 +116,10 @@ public static class InputSocket
                 throttle.RecordSuccess(address);
                 await SendJsonAsync(webSocket, new { type = "ready" }, ct);
 
+                // Tell the client straight away whether a button is being held, so a reloaded
+                // page (or a second one) shows the real state instead of assuming "released".
+                await SendJsonAsync(webSocket, HoldStateFrame(mouse), ct);
+
                 while (webSocket.State == WebSocketState.Open && !ct.IsCancellationRequested)
                 {
                     var raw = await ReceiveTextAsync(webSocket, ct);
@@ -123,7 +128,7 @@ public static class InputSocket
 
                     var msg = ParseMessage(raw);
                     if (msg is not null)
-                        await HandleAsync(simulator, commands, webSocket, msg, ct);
+                        await HandleAsync(simulator, commands, mouse, webSocket, msg, ct);
                 }
 
                 await CloseQuietlyAsync(webSocket, WebSocketCloseStatus.NormalClosure, "bye");
@@ -146,10 +151,28 @@ public static class InputSocket
             }
             finally
             {
-                webSocket?.Dispose();
+                if (webSocket is not null)
+                {
+                    // A held button whose remote has gone must not stay pressed on the host, or
+                    // the machine is left mid-drag with no way to let go from the remote.
+                    await mouse.ReleaseIfOwnedByAsync(webSocket);
+                    webSocket.Dispose();
+                }
             }
         });
     }
+
+    /// <summary>
+    /// The current hold state, as the client should display it. Sent after the handshake and in
+    /// answer to every hold request, so the button always ends up showing what the host is
+    /// actually doing rather than what was asked for.
+    /// </summary>
+    private static object HoldStateFrame(MouseHoldService mouse) => new
+    {
+        type = "mousehold",
+        button = "left",
+        held = mouse.IsHeld(MouseButton.Left),
+    };
 
     /// <summary>
     /// The auth frame, waiting at most <see cref="AuthTimeout"/>. Null means the client closed
@@ -209,6 +232,7 @@ public static class InputSocket
     private static async Task HandleAsync(
         IInputSimulator sim,
         RemoteCommandDispatcher commands,
+        MouseHoldService mouse,
         WebSocket webSocket,
         InputMessage m,
         CancellationToken ct)
@@ -235,6 +259,14 @@ public static class InputSocket
             return;
         }
 
+        // Holding a button down is a state change rather than a one-shot action, so it answers
+        // with the state instead of only acting: the UI paints its button from the reply.
+        if (m.Type == "hold")
+        {
+            await HandleHoldAsync(mouse, webSocket, m, ct);
+            return;
+        }
+
         try
         {
             switch (m.Type)
@@ -245,7 +277,16 @@ public static class InputSocket
                     break;
                 case "click":
                     if (m.Button is not null && Enum.TryParse<MouseButton>(m.Button, true, out var button))
+                    {
+                        // A left click while the left button is being held down is not a
+                        // failure - the button is already down, so there is nothing to do.
+                        // Drop it silently: an error here would show the user a red banner for
+                        // something entirely expected.
+                        if (button == MouseButton.Left && mouse.IsHeld(MouseButton.Left))
+                            break;
+
                         await sim.ClickAsync(button);
+                    }
                     break;
                 case "scroll":
                     if (m.Delta is not null)
@@ -265,6 +306,44 @@ public static class InputSocket
         {
             // Ignore malformed/unsupported messages rather than tearing down the socket.
         }
+    }
+
+    /// <summary>
+    /// Presses or releases a held button. The reply is always the authoritative state, so
+    /// "already held" and "was not held" need no error of their own: the client repaints from
+    /// the reply. A real injection failure is reported as a commandError - that is a button that
+    /// did not work - but the state still goes out with it, so the UI cannot end up showing a
+    /// lock the host never applied.
+    /// </summary>
+    private static async Task HandleHoldAsync(
+        MouseHoldService mouse,
+        WebSocket webSocket,
+        InputMessage m,
+        CancellationToken ct)
+    {
+        if (m.Button is null
+            || !Enum.TryParse<MouseButton>(m.Button, true, out var button)
+            || m.Held is not { } held)
+            return;
+
+        try
+        {
+            // The socket is the owner, so whatever this connection presses is released again
+            // when it goes away (see the finally block in the endpoint).
+            if (held)
+                await mouse.TryHoldAsync(button, webSocket);
+            else
+                await mouse.TryReleaseAsync(button);
+        }
+        catch (Exception ex) when (!IsClientDisconnect(ex))
+        {
+            await TrySendJsonAsync(
+                webSocket,
+                new { type = "commandError", command = "hold", message = ex.Message },
+                ct);
+        }
+
+        await TrySendJsonAsync(webSocket, HoldStateFrame(mouse), ct);
     }
 
     private static InputMessage? ParseMessage(string? json)

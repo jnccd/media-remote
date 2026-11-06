@@ -18,6 +18,16 @@ public interface IInputSimulator : IDisposable
 
     Task ClickAsync(MouseButton button);
 
+    /// <summary>
+    /// Presses <paramref name="button"/> down and leaves it down until
+    /// <see cref="ReleaseMouseButtonAsync"/>. This is what lets the remote hold the left button
+    /// (to drag something, or to keep a context menu open) instead of only clicking.
+    /// </summary>
+    Task PressMouseButtonDownAsync(MouseButton button);
+
+    /// <summary>Releases a button pressed with <see cref="PressMouseButtonDownAsync"/>.</summary>
+    Task ReleaseMouseButtonAsync(MouseButton button);
+
     /// <summary><paramref name="delta"/> greater than 0 scrolls up, less than 0 scrolls down.</summary>
     Task ScrollAsync(int delta);
 }
