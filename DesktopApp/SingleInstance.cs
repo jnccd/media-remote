@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Threading;
 
 namespace DesktopApp;
@@ -28,6 +29,14 @@ internal sealed class SingleInstance : IDisposable
 
     public SingleInstance()
     {
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux) ||
+            RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
+        {
+            // Named EventWaitHandle is not supported on Unix-like systems.
+            // Single-instance enforcement is disabled on these platforms.
+            return;
+        }
+
         _mutex = new Mutex(initiallyOwned: false, MutexName);
 
         // WaitOne(0) instead of the initiallyOwned constructor flag, because a previous owner
