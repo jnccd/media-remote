@@ -57,23 +57,35 @@ internal sealed class SingleInstance : IDisposable
             return;
         }
 
-        try
+        // A named EventWaitHandle is only supported on Windows. On Unix the second-launch signal
+        // is unavailable, so a redundant launch just exits without showing the window.
+        //
+        // On Windows the handle is opened before the IsFirstInstance check, not after: the copy
+        // that *lost* the mutex is the one that calls RequestShowWindow, so it needs the handle
+        // just as much as the owner does. Only the owner starts a listener below.
+        if (OperatingSystem.IsWindows())
         {
-            _showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWindowEventName);
-        }
-        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException or WaitHandleCannotBeOpenedException)
-        {
-            Console.Error.WriteLine(
-                $"media-control-desktop: cannot signal a running copy ({ex.Message}); a second launch will not raise this window.");
-            return;
+            try
+            {
+                _showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWindowEventName);
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException or WaitHandleCannotBeOpenedException)
+            {
+                Console.Error.WriteLine(
+                    $"media-control-desktop: cannot signal a running copy ({ex.Message}); a second launch will not raise this window.");
+                return;
+            }
         }
 
         if (!IsFirstInstance)
             return;
 
         // Only the owning copy listens. A background thread, so the app never waits on it.
-        _listener = new Thread(Listen) { IsBackground = true, Name = "show-window-listener" };
-        _listener.Start();
+        if (_showWindow is not null)
+        {
+            _listener = new Thread(Listen) { IsBackground = true, Name = "show-window-listener" };
+            _listener.Start();
+        }
     }
 
     /// <summary>False means another copy already owns the app (and its server).</summary>
@@ -86,7 +98,11 @@ internal sealed class SingleInstance : IDisposable
     public void RequestShowWindow()
     {
         if (_showWindow is null)
+        {
+            // Unix: no cross-process signal available. On Windows this is the case only when the
+            // event could not be opened above, and the redundant launch still exits quietly.
             return;
+        }
 
         try
         {
@@ -102,10 +118,11 @@ internal sealed class SingleInstance : IDisposable
 
     private void Listen()
     {
-        if (_showWindow is null)
+        var showWindow = _showWindow;
+        if (showWindow is null)
             return;
 
-        var handles = new WaitHandle[] { _showWindow, _stopping.Token.WaitHandle };
+        var handles = new WaitHandle[] { showWindow, _stopping.Token.WaitHandle };
         while (!_stopping.IsCancellationRequested)
         {
             if (WaitHandle.WaitAny(handles) != 0)
