@@ -20,28 +20,53 @@ internal sealed class SingleInstance : IDisposable
     private const string MutexName = @"Local\media-control-desktop.single-instance";
     private const string ShowWindowEventName = @"Local\media-control-desktop.show-window";
 
-    private readonly Mutex _mutex;
-    private readonly EventWaitHandle _showWindow;
+    private readonly Mutex? _mutex;
+    private readonly EventWaitHandle? _showWindow;
     private readonly CancellationTokenSource _stopping = new();
     private readonly Thread? _listener;
     private bool _disposed;
 
     public SingleInstance()
     {
-        _mutex = new Mutex(initiallyOwned: false, MutexName);
+        // Both objects are conveniences, not prerequisites: a restricted token (a sandboxed or
+        // service-account process) can be denied the right to create named kernel objects at all,
+        // and refusing to start because the "only one copy" nicety is unavailable would be a worse
+        // bug than the duplicate instance it prevents. Each failure below turns its feature off and
+        // leaves the app running.
+        IsFirstInstance = true;
 
-        // WaitOne(0) instead of the initiallyOwned constructor flag, because a previous owner
-        // that was killed leaves the mutex abandoned - and taking it over is exactly right then.
         try
         {
-            IsFirstInstance = _mutex.WaitOne(0);
+            _mutex = new Mutex(initiallyOwned: false, MutexName);
+
+            // WaitOne(0) instead of the initiallyOwned constructor flag, because a previous owner
+            // that was killed leaves the mutex abandoned - and taking it over is exactly right then.
+            try
+            {
+                IsFirstInstance = _mutex.WaitOne(0);
+            }
+            catch (AbandonedMutexException)
+            {
+                IsFirstInstance = true;
+            }
         }
-        catch (AbandonedMutexException)
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException or WaitHandleCannotBeOpenedException)
         {
-            IsFirstInstance = true;
+            Console.Error.WriteLine(
+                $"media-control-desktop: no single-instance lock ({ex.Message}); starting without it.");
+            return;
         }
 
-        _showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWindowEventName);
+        try
+        {
+            _showWindow = new EventWaitHandle(false, EventResetMode.AutoReset, ShowWindowEventName);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException or WaitHandleCannotBeOpenedException)
+        {
+            Console.Error.WriteLine(
+                $"media-control-desktop: cannot signal a running copy ({ex.Message}); a second launch will not raise this window.");
+            return;
+        }
 
         if (!IsFirstInstance)
             return;
@@ -60,6 +85,9 @@ internal sealed class SingleInstance : IDisposable
     /// <summary>Asks the running copy to show its window; used by the copy that is exiting.</summary>
     public void RequestShowWindow()
     {
+        if (_showWindow is null)
+            return;
+
         try
         {
             _showWindow.Set();
@@ -74,7 +102,10 @@ internal sealed class SingleInstance : IDisposable
 
     private void Listen()
     {
-        var handles = new[] { _showWindow, _stopping.Token.WaitHandle };
+        if (_showWindow is null)
+            return;
+
+        var handles = new WaitHandle[] { _showWindow, _stopping.Token.WaitHandle };
         while (!_stopping.IsCancellationRequested)
         {
             if (WaitHandle.WaitAny(handles) != 0)
@@ -92,13 +123,13 @@ internal sealed class SingleInstance : IDisposable
 
         _stopping.Cancel();
         _listener?.Join(TimeSpan.FromSeconds(1));
-        _showWindow.Dispose();
+        _showWindow?.Dispose();
 
         if (IsFirstInstance)
         {
             try
             {
-                _mutex.ReleaseMutex();
+                _mutex?.ReleaseMutex();
             }
             catch (ApplicationException)
             {
@@ -106,7 +137,7 @@ internal sealed class SingleInstance : IDisposable
             }
         }
 
-        _mutex.Dispose();
+        _mutex?.Dispose();
         _stopping.Dispose();
     }
 }
