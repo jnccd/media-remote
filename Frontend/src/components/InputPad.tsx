@@ -6,6 +6,7 @@ import {
 } from "react";
 import { Box, Button, HStack, Input, Text, VStack } from "@chakra-ui/react";
 import type { ButtonProps } from "@chakra-ui/react";
+import ScrollWheel from "./ScrollWheel";
 import type { InputSocket } from "../services/useInputSocket";
 
 /**
@@ -200,6 +201,10 @@ export default function InputPad({ socket }: { socket: InputSocket }) {
           </Button>
         </VStack>
       </HStack>
+
+      {/* The wheel sits between the mouse cluster and the text field: it belongs with the mouse,
+          and on a phone this row is the only place with height to spare. */}
+      <ScrollWheel onScroll={scroll} />
 
       <VStack gap={2} width="100px">
         <Input

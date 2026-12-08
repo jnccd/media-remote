@@ -23,6 +23,9 @@ public sealed class WindowsInputSimulator : IInputSimulator
     private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
     private const uint MOUSEEVENTF_WHEEL = 0x0800;
 
+    /// <summary>Win32's units per wheel notch (WHEEL_DELTA); the API/socket contract uses 1 per notch.</summary>
+    private const int WheelDelta = 120;
+
     // Windows virtual-key codes for the keys we supply as a fallback path.
     private static readonly IReadOnlyDictionary<SimKey, ushort> VkMap = new Dictionary<SimKey, ushort>
     {
@@ -181,7 +184,11 @@ public sealed class WindowsInputSimulator : IInputSimulator
                 {
                     mi = new MOUSEINPUT
                     {
-                        mouseData = unchecked((uint)delta),
+                        // One notch is 1 on the wire (that is what ydotool's REL_WHEEL takes),
+                        // but Win32 counts WHEEL_DELTA = 120 per notch. Passing the count straight
+                        // through made every scroll 1/120 of a notch, which most apps round away
+                        // entirely - so the wheel did nothing on Windows.
+                        mouseData = unchecked((uint)(delta * WheelDelta)),
                         dwFlags = MOUSEEVENTF_WHEEL,
                         time = 0,
                         dwExtraInfo = IntPtr.Zero,
