@@ -79,7 +79,12 @@ $serverDll = 'Server/bin/Release/net8.0/Server.dll'
 # unlike the shell script, which always runs as its own process, a .ps1 runs
 # inside the caller's session, so it would otherwise leave CI=true and a
 # MEDIA_CONTROL_SERVER pointing at this checkout behind in the user's prompt.
-$touchedVariables = @('CI', 'MEDIA_CONTROL_SERVER', 'MEDIA_CONTROL_SERVER_CWD', 'PORT', 'TEMP', 'TMP')
+# The cache redirections below are in here for the same reason.
+$touchedVariables = @(
+    'CI', 'MEDIA_CONTROL_SERVER', 'MEDIA_CONTROL_SERVER_CWD', 'PORT', 'TEMP', 'TMP',
+    'NUGET_PACKAGES', 'NUGET_HTTP_CACHE_PATH', 'NUGET_PLUGINS_CACHE_PATH', 'DOTNET_CLI_HOME',
+    'npm_config_cache', 'npm_config_cache_dir', 'npm_config_state_dir', 'AVALONIA_TELEMETRY_OPTOUT'
+)
 $previousValues = @{}
 foreach ($name in $touchedVariables) {
     $previousValues[$name] = [Environment]::GetEnvironmentVariable($name)
@@ -192,20 +197,40 @@ if (-not $SkipBuild) {
 
     Write-Host 'media-remote: building the desktop wrapper from source'
 
-    # esbuild (which vite uses for transpiling) hands large payloads to its
-    # service process through temporary files in $env:TEMP and deletes each one
-    # immediately after it is read. In a temp folder whose permissions have been
-    # altered - which is what happens to %LOCALAPPDATA%\Temp once a sandboxed
-    # process has written there - those deletes fail and the frontend build dies
-    # with:
-    #   [vite:esbuild-transpile] remove C:\Users\...\Temp\esbuild-<hash>: Access is denied.
-    # So point the build's temporary files inside node_modules instead: always
-    # writable, already gitignored, and independent of what the system temp folder
-    # looks like. Restored on the way out along with the variables above.
-    $buildTemp = Join-Path $root 'Frontend/node_modules/.tmp'
-    New-Item -ItemType Directory -Force -Path $buildTemp | Out-Null
-    $env:TEMP = $buildTemp
-    $env:TMP = $buildTemp
+    # Keep every cache and temp file this build touches inside the checkout.
+    #
+    # Two reasons. First, a build that writes nothing outside the workspace is a build that needs
+    # no elevated permissions - in a sandboxed shell (where only the workspace and a private temp
+    # directory are writable) the default locations below are exactly what triggered permission
+    # prompts: NuGet's packages folder, the .NET CLI's own home, pnpm/npm's caches, and Avalonia's
+    # build-time telemetry log under %LOCALAPPDATA%. Second, everything lands in one gitignored
+    # folder, so ./clear_caches.ps1 can wipe the lot.
+    #
+    # TEMP matters for its own reason: esbuild (which vite uses for transpiling) hands large
+    # payloads to its service process through temporary files and deletes each one immediately
+    # after it is read. In a temp folder whose permissions have been altered - which is what
+    # %LOCALAPPDATA%\Temp becomes once a sandboxed process has written there - those deletes fail
+    # and the frontend build dies with "remove ...\Temp\esbuild-<hash>: Access is denied".
+    $cache = Join-Path $root '.cache'
+    $cacheEnvironment = [ordered]@{
+        'NUGET_PACKAGES'           = Join-Path $cache 'nuget/packages'
+        'NUGET_HTTP_CACHE_PATH'    = Join-Path $cache 'nuget/http-cache'
+        'NUGET_PLUGINS_CACHE_PATH' = Join-Path $cache 'nuget/plugins-cache'
+        'DOTNET_CLI_HOME'          = Join-Path $cache 'dotnet-cli'
+        'npm_config_cache'         = Join-Path $cache 'npm'
+        'npm_config_cache_dir'     = Join-Path $cache 'npm'
+        'npm_config_state_dir'     = Join-Path $cache 'pnpm-state'
+        'AVALONIA_TELEMETRY_OPTOUT' = '1'
+        'TEMP'                     = Join-Path $cache 'tmp'
+        'TMP'                      = Join-Path $cache 'tmp'
+    }
+    foreach ($name in $cacheEnvironment.Keys) {
+        $value = $cacheEnvironment[$name]
+        if ($value -ne '1') {
+            New-Item -ItemType Directory -Force -Path $value | Out-Null
+        }
+        Set-Item -Path "Env:$name" -Value $value
+    }
 
     # The server csproj runs `pnpm i` for us on Release (its BuildFrontend target).
     # pnpm refuses to purge a stale node_modules when it has no TTY
